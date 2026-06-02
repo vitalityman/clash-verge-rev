@@ -21,6 +21,10 @@ import { useVerge } from '@/hooks/use-verge'
 import { useAppData } from '@/providers/app-data-context'
 import { updateProxyChainConfigInRuntime } from '@/services/cmds'
 import delayManager from '@/services/delay'
+import speedManager, {
+  loadSpeedTestConfig,
+  saveSpeedTestConfig,
+} from '@/services/speed'
 import { debugLog } from '@/utils/debug'
 
 import { ScrollTopButton } from '../layout/scroll-top-button'
@@ -128,6 +132,8 @@ export const ProxyGroups = (props: Props) => {
   })
 
   const timeout = verge?.default_latency_timeout || 10000
+  const speedConfigRef = useRef<ISpeedTestUrlConfig | null>(null)
+  const testCancelRef = useRef(0)
 
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const scrollPositionRef = useRef<Record<string, number>>({})
@@ -349,6 +355,81 @@ export const ProxyGroups = (props: Props) => {
     }
   })
 
+  const getSpeedConfig = useCallback(async () => {
+    const config = await loadSpeedTestConfig()
+    speedConfigRef.current = config
+    return config
+  }, [])
+
+  const getTestableProxyNames = useCallback(
+    (groupName: string) => {
+      const preset = new Set([
+        'DIRECT',
+        'REJECT',
+        'REJECT-DROP',
+        'PASS',
+        'COMPATIBLE',
+      ])
+      return renderList
+        .filter(
+          (e) => e.group?.name === groupName && (e.type === 2 || e.type === 4),
+        )
+        .flatMap((e) => e.proxyCol || e.proxy!)
+        .filter((proxy): proxy is IProxyItem => Boolean(proxy))
+        .filter((proxy) => !preset.has(proxy.name))
+        .map((proxy) => proxy.name)
+    },
+    [renderList],
+  )
+
+  const handleCheckSpeedAll = useLockFn(
+    async (
+      groupName: string,
+      options?: {
+        onItemDone?: (name: string) => void | Promise<void>
+      },
+    ) => {
+      const names = getTestableProxyNames(groupName)
+      if (!names.length) return
+
+      const config = await getSpeedConfig()
+      await speedManager.checkListSpeed(names, groupName, timeout, {
+        config,
+        onItemDone: options?.onItemDone,
+        onConfigChange: async (nextConfig) => {
+          speedConfigRef.current = nextConfig
+          await saveSpeedTestConfig(nextConfig)
+        },
+      })
+
+      const headState = getGroupHeadState(groupName)
+      if (headState?.sortType === 3 || headState?.sortType === 4) {
+        onHeadState(groupName, { sortType: headState.sortType })
+      }
+    },
+  )
+
+  const handleCheckBoth = useLockFn(async (groupName: string) => {
+    const runId = testCancelRef.current
+    const names = getTestableProxyNames(groupName)
+    names.forEach((name) => delayManager.holdResult(name, groupName))
+    try {
+      await handleCheckAll(groupName)
+      if (runId !== testCancelRef.current) return
+      await handleCheckSpeedAll(groupName, {
+        onItemDone: (name) => delayManager.releaseHeldResult(name, groupName),
+      })
+    } finally {
+      names.forEach((name) => delayManager.releaseHeldResult(name, groupName))
+    }
+  })
+
+  const handleCancelTests = useCallback(() => {
+    testCancelRef.current += 1
+    delayManager.cancelAll()
+    void speedManager.cancelAll()
+  }, [])
+
   // 滚到对应的节点
   const handleLocation = (group: IProxyGroupItem) => {
     if (!group) return
@@ -502,6 +583,9 @@ export const ProxyGroups = (props: Props) => {
                   indent={mode === 'rule' || mode === 'script'}
                   onLocation={handleLocation}
                   onCheckAll={handleCheckAll}
+                  onCheckSpeedAll={handleCheckSpeedAll}
+                  onCheckBoth={handleCheckBoth}
+                  onCancelTests={handleCancelTests}
                   onHeadState={onHeadState}
                   onChangeProxy={handleChangeProxy}
                   isChainMode={isChainMode}
@@ -626,6 +710,9 @@ export const ProxyGroups = (props: Props) => {
             indent={mode === 'rule' || mode === 'script'}
             onLocation={handleLocation}
             onCheckAll={handleCheckAll}
+            onCheckSpeedAll={handleCheckSpeedAll}
+            onCheckBoth={handleCheckBoth}
+            onCancelTests={handleCancelTests}
             onHeadState={onHeadState}
             onChangeProxy={handleChangeProxy}
           />

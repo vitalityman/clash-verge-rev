@@ -3,7 +3,12 @@ import { useEffect, useRef } from 'react'
 import { mutate } from 'swr'
 import { MihomoWebSocket, type LogLevel } from 'tauri-plugin-mihomo-api'
 
-import { getClashLogs } from '@/services/cmds'
+import { clearTestLogs, getClashLogs } from '@/services/cmds'
+import {
+  clearTestLogSnapshot,
+  loadPersistedTestLogs,
+  subscribeTestLogs,
+} from '@/services/test-log'
 
 import { useClashLog } from './use-clash-log'
 import { useMihomoWsSubscription } from './use-mihomo-ws-subscription'
@@ -12,12 +17,18 @@ const MAX_LOG_NUM = 1000
 const FLUSH_DELAY_MS = 50
 type LogType = ILogItem['type']
 
-const DEFAULT_LOG_TYPES: LogType[] = ['debug', 'info', 'warning', 'error']
+const DEFAULT_LOG_TYPES: LogType[] = [
+  'debug',
+  'info',
+  'warning',
+  'error',
+  'test',
+]
 const LOG_LEVEL_FILTERS: Record<LogLevel, LogType[]> = {
   debug: DEFAULT_LOG_TYPES,
-  info: ['info', 'warning', 'error'],
-  warning: ['warning', 'error'],
-  error: ['error'],
+  info: ['info', 'warning', 'error', 'test'],
+  warning: ['warning', 'error', 'test'],
+  error: ['error', 'test'],
   silent: [],
 }
 
@@ -69,7 +80,9 @@ export const useLogData = () => {
           return
         }
         const pendingLogs = buffer.splice(0, buffer.length)
-        next(null, (current) => appendLogs(current, pendingLogs))
+        next(null, (current: ILogItem[] | undefined) =>
+          appendLogs(current, pendingLogs),
+        )
         flushTimer = null
       }
 
@@ -99,15 +112,35 @@ export const useLogData = () => {
           }
         },
         async onConnected() {
-          const logs = await getClashLogs()
+          const [logs, testLogs] = await Promise.all([
+            getClashLogs(),
+            loadPersistedTestLogs(),
+          ])
           if (isMounted()) {
-            next(null, clampLogs(filterLogsByLevel(logs, allowedTypes)))
+            next(
+              null,
+              clampLogs(filterLogsByLevel(logs.concat(testLogs), allowedTypes)),
+            )
           }
         },
         cleanup: clearFlushTimer,
       }
     },
   })
+
+  useEffect(() => {
+    if (!enableLog) return
+
+    return subscribeTestLogs((incoming) => {
+      if (!subscriptionCacheKey) return
+      const filtered = filterLogsByLevel(incoming, allowedTypes)
+      if (filtered.length > 0) {
+        mutate(subscriptionCacheKey, (current?: ILogItem[]) =>
+          appendLogs(current, filtered),
+        )
+      }
+    })
+  }, [allowedTypes, enableLog, subscriptionCacheKey])
 
   const previousLogLevelRef = useRef<string | undefined>(undefined)
 
@@ -130,6 +163,8 @@ export const useLogData = () => {
       if (subscriptionCacheKey) {
         mutate(subscriptionCacheKey, [])
       }
+      clearTestLogSnapshot()
+      void clearTestLogs()
     } else {
       refresh()
     }
