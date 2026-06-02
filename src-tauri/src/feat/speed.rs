@@ -267,8 +267,7 @@ async fn isolated_speed_test_config(
     let runtime = Config::runtime().await.latest_arc();
     let mut config = runtime
         .config
-        .as_ref()
-        .cloned()
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("Runtime config is not ready"))?;
 
     if group_name != "GLOBAL" && !runtime_config_has_group(&config, group_name) {
